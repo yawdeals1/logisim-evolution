@@ -151,10 +151,40 @@ public class Loader implements LibraryLoader {
   private final Stack<File> filesOpening = new Stack<>();
   private Map<File, File> substitutions = new HashMap<>();
   private ZipOutputStream zipFile;
+  // Non-interactive mode (see beginNonInteractive): null when dialogs may be shown.
+  private List<String> collectedErrors = null;
+  private List<String> collectedMessages = null;
+  private int nonInteractiveAnswer = JOptionPane.CLOSED_OPTION;
 
   public Loader(Component parent) {
     this.parent = parent;
     clear();
+  }
+
+  /**
+   * Switches the loader to non-interactive mode, for callers that cannot let a modal dialog block
+   * the GUI thread (e.g. the MCP server). Until {@link #endNonInteractive} is called, errors and
+   * informational messages are collected instead of shown, a missing library fails the load
+   * instead of asking for its location, and option questions (the autosave prompt) are answered
+   * with {@code answer}.
+   */
+  public void beginNonInteractive(int answer) {
+    collectedErrors = new ArrayList<>();
+    collectedMessages = new ArrayList<>();
+    nonInteractiveAnswer = answer;
+  }
+
+  /** Leaves non-interactive mode; returns {errors, messages} collected since it began. */
+  public List<List<String>> endNonInteractive() {
+    final var errors = collectedErrors == null ? List.<String>of() : collectedErrors;
+    final var messages = collectedMessages == null ? List.<String>of() : collectedMessages;
+    collectedErrors = null;
+    collectedMessages = null;
+    return List.of(errors, messages);
+  }
+
+  private boolean isNonInteractive() {
+    return collectedErrors != null;
   }
 
   private static File determineBackupName(File base) {
@@ -188,7 +218,8 @@ public class Loader implements LibraryLoader {
     return new File(dir, name);
   }
 
-  static Optional<File> findAutosaveFile(File base) {
+  /** The autosave file (from an earlier, unsaved session) belonging to the given file, if any. */
+  public static Optional<File> findAutosaveFile(File base) {
     final var as = determineAutosaveName(base);
     if (as == null || !as.exists()) return Optional.empty();
     return Optional.of(as);
@@ -240,6 +271,9 @@ public class Loader implements LibraryLoader {
     if (!file.isAbsolute()) {
       final var currentDirectory = getCurrentDirectory();
       if (currentDirectory != null) file = new File(currentDirectory, normalizedName);
+    }
+    if (!file.canRead() && isNonInteractive()) {
+      throw new LoaderException(String.format(S.get("fileLibraryMissingError"), file.getName()));
     }
     while (!file.canRead()) {
       // It doesn't exist. Figure it out from the user.
@@ -579,6 +613,10 @@ public class Loader implements LibraryLoader {
       final var sep = description.contains("\n") ? "\n" : " ";
       description = init + sep + description;
     }
+    if (isNonInteractive()) {
+      collectedErrors.add(description);
+      return;
+    }
 
     final var copyButtonText = S.get("fileErrorCopyButton");
     final var okButtonText = javax.swing.UIManager.getString("OptionPane.okButtonText") != null
@@ -638,6 +676,11 @@ public class Loader implements LibraryLoader {
     if (source == null) return;
     var message = source.getMessage();
     while (message != null) {
+      if (isNonInteractive()) {
+        collectedMessages.add(message);
+        message = source.getMessage();
+        continue;
+      }
       OptionPane.showMessageDialog(
           parent, message, S.get("fileMessageTitle"), OptionPane.INFORMATION_MESSAGE);
       message = source.getMessage();
@@ -655,6 +698,7 @@ public class Loader implements LibraryLoader {
    * @return The index of the selected Option
    */
   public int showOptions(String message, String title, String[] options, int initialSelection) {
+    if (isNonInteractive()) return nonInteractiveAnswer;
     return OptionPane.showOptionDialog(
             parent,
             message,

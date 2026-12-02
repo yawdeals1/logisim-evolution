@@ -156,6 +156,14 @@ public class Rom extends Mem {
     return instance.getAttributeValue(CONTENTS_ATTR);
   }
 
+  /**
+   * Makes later in-place edits of the given ROM contents undoable in the project, exactly like
+   * edits made through the ROM's hex editor or poker.
+   */
+  public static void trackContentsChanges(MemContents contents, Project proj) {
+    RomAttributes.register(contents, proj);
+  }
+
   public static void closeHexFrame(Component c) {
     if (!(c instanceof InstanceComponent)) return;
     final var inst = ((InstanceComponent) c).getInstance();

@@ -472,6 +472,56 @@ public final class ProjectActions {
     return proj;
   }
 
+  /** Result of {@link #doOpenNonInteractive}: the project plus informational load messages. */
+  public record OpenResult(Project project, List<String> messages) {}
+
+  /**
+   * Like {@link #doOpen(Component, Project, File)} but never shows a dialog, so it is safe to call
+   * from automation that holds the GUI thread. Any load problem is thrown as an IOException
+   * instead of being shown; if loading fails, nothing is changed. When {@code reuse} is non-null
+   * the file is loaded into that existing project/window (a reload); otherwise a new window is
+   * opened. {@code autosaveAnswer} answers the "an autosave exists" question: 0 loads the
+   * autosave, any other non-negative value opens the saved file and leaves the autosave in place.
+   */
+  public static OpenResult doOpenNonInteractive(Project reuse, File f, int autosaveAnswer)
+      throws IOException {
+    final var loader = new Loader(reuse == null ? null : reuse.getFrame());
+    loader.beginNonInteractive(autosaveAnswer);
+    LogisimFile lib = null;
+    String failure = null;
+    List<List<String>> collected;
+    try {
+      lib = loader.openLogisimFile(f);
+    } catch (LoadFailedException | RuntimeException e) {
+      failure = e.getMessage() == null ? e.toString() : e.getMessage();
+    } finally {
+      collected = loader.endNonInteractive();
+    }
+    final var errors = new ArrayList<>(collected.get(0));
+    if (failure != null) errors.add(failure);
+    if (lib == null && errors.isEmpty()) errors.add("File could not be opened.");
+    if (!errors.isEmpty()) throw new IOException(String.join("\n", errors));
+
+    AppPreferences.updateRecentFile(f);
+    LibraryTools.removePresentLibraries(lib, new HashMap<>(), true);
+    final Project proj;
+    if (reuse == null) {
+      proj = new Project(lib);
+      updatecircs(lib, proj);
+    } else {
+      proj = reuse;
+      updatecircs(lib, proj);
+      proj.setLogisimFile(lib);
+    }
+    var frame = proj.getFrame();
+    if (frame == null) frame = createFrame(null, proj);
+    frame.setVisible(true);
+    frame.toFront();
+    frame.getCanvas().requestFocus();
+    proj.getLogisimFile().getLoader().setParent(frame);
+    return new OpenResult(proj, collected.get(1));
+  }
+
   public static Project doOpen(SplashScreen monitor, File source, Map<File, File> substitutions)
       throws LoadFailedException {
     if (monitor != null) monitor.setProgress(SplashScreen.FILE_LOAD);
